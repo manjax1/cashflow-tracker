@@ -221,11 +221,10 @@ def _extract_via_vision(path, client):
         "that whole line verbatim into 'date_footer' and set 'date' from it. Never take the "
         "date from the 'Date of Birth' line (an age check, usually masked xx/xx/xx).\n\n"
         "Taxonomy categories (use EXACT names):\n" + "\n".join(f"- {c}" for c in cats))
-    resp = client.messages.create(
-        model=invoices.MODEL, max_tokens=4000, system=COSTCO_SYSTEM,
-        tools=[COSTCO_VISION_TOOL], tool_choice={"type": "tool", "name": "record_receipt_full"},
-        messages=[{"role": "user", "content": [source_block, {"type": "text", "text": prompt}]}])
-    v = next(b.input for b in resp.content if b.type == "tool_use")
+    v, _ = invoices.call_tool(
+        client, COSTCO_VISION_TOOL,
+        [{"role": "user", "content": [source_block, {"type": "text", "text": prompt}]}],
+        system=COSTCO_SYSTEM, max_tokens=4000)
     receipt = {
         "source_file": os.path.basename(path),
         "date": v.get("date"),
@@ -302,11 +301,9 @@ def extract_receipt(path, client):
               + "\n".join(f"- {c}" for c in cats)
               + f"\n\nCostco receipt text:\n---\n{text[:8000]}\n---\n"
               "Extract and classify every line item with record_receipt.")
-    resp = client.messages.create(
-        model=invoices.MODEL, max_tokens=4000, system=COSTCO_SYSTEM,
-        tools=[COSTCO_TOOL], tool_choice={"type": "tool", "name": "record_receipt"},
-        messages=[{"role": "user", "content": prompt}])
-    receipt["items"] = next(b.input for b in resp.content if b.type == "tool_use")["items"]
+    out, _ = invoices.call_tool(client, COSTCO_TOOL, [{"role": "user", "content": prompt}],
+                                system=COSTCO_SYSTEM, max_tokens=4000)
+    receipt["items"] = out["items"]
     _allocate(receipt)   # reconcile: scale item net_prices to the receipt total
     return receipt
 

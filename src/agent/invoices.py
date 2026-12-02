@@ -34,6 +34,31 @@ INBOX = os.path.join(ledger.REPO_ROOT, "invoices_inbox")
 OUTDIR = os.path.join(ledger.REPO_ROOT, "invoices_data")
 MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-5-5")
 
+
+def call_tool(client, tool, messages, *, model=None, system=None, max_tokens=4000, retries=2):
+    """Get one structured tool call and return (tool_input, response).
+
+    Newer Claude models reject forced tool_choice ({"type": "tool"} / "any"),
+    so offer the single tool with tool_choice "auto" and, if the model replies
+    in text instead, nudge it to call the tool. Raises if it never does."""
+    msgs = list(messages)
+    for _ in range(retries + 1):
+        kw = dict(model=model or MODEL, max_tokens=max_tokens, tools=[tool],
+                  tool_choice={"type": "auto"}, messages=msgs)
+        if system:
+            kw["system"] = system
+        resp = client.messages.create(**kw)
+        for b in resp.content:
+            if b.type == "tool_use" and b.name == tool["name"]:
+                return b.input, resp
+        msgs = msgs + [
+            {"role": "assistant",
+             "content": [b.model_dump(exclude_none=True) for b in resp.content] or "(no output)"},
+            {"role": "user",
+             "content": f"Call the {tool['name']} tool now with your result. Do not answer in text."},
+        ]
+    raise RuntimeError(f"Model did not call {tool['name']} after {retries + 1} attempts")
+
 EXTRACT_TOOL = {
     "name": "record_order",
     "description": "Record the structured contents of one retail invoice/order.",
@@ -138,11 +163,8 @@ def extract_order(text, client=None):
               + "\n".join(f"- {c}" for c in cats)
               + f"\n\nInvoice text:\n---\n{text[:12000]}\n---\n"
               "Extract this order with record_order.")
-    resp = client.messages.create(
-        model=MODEL, max_tokens=4000, system=SYSTEM,
-        tools=[EXTRACT_TOOL], tool_choice={"type": "tool", "name": "record_order"},
-        messages=[{"role": "user", "content": prompt}])
-    order = next(b.input for b in resp.content if b.type == "tool_use")
+    order, resp = call_tool(client, EXTRACT_TOOL, [{"role": "user", "content": prompt}],
+                            system=SYSTEM, max_tokens=4000)
     order["_tokens"] = {"in": resp.usage.input_tokens, "out": resp.usage.output_tokens}
     return order
 
@@ -292,12 +314,8 @@ def classify_names(names, client):
                   + "\n".join(f"- {c}" for c in cats)
                   + "\n\nClassify each product:\n"
                   + "\n".join(f"- {n}" for n in batch))
-        resp = client.messages.create(
-            model=MODEL, max_tokens=4000, system=SYSTEM,
-            tools=[CLASSIFY_TOOL],
-            tool_choice={"type": "tool", "name": "classify_items"},
-            messages=[{"role": "user", "content": prompt}])
-        out = next(b.input for b in resp.content if b.type == "tool_use")
+        out, _ = call_tool(client, CLASSIFY_TOOL, [{"role": "user", "content": prompt}],
+                           system=SYSTEM, max_tokens=4000)
         for c in out["classifications"]:
             cache[c["name"]] = {"category": c["category"], "confidence": c["confidence"]}
     with open(CACHE_PATH, "w") as f:

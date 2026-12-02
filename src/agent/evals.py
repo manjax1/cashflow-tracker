@@ -219,11 +219,9 @@ def check_judge(answer, question=None, rubric=None, facts=None, **_):
               f"Question: {question}\n\nAnswer:\n{answer}\n\n"
               f"A PASSING answer must: {rubric}{facts_str}\n\n"
               "Call verdict with passed=true only if the rubric is satisfied.")
-    resp = anthropic.Anthropic().messages.create(
-        model=JUDGE_MODEL, max_tokens=400, tools=[JUDGE_TOOL],
-        tool_choice={"type": "tool", "name": "verdict"},
-        messages=[{"role": "user", "content": prompt}])
-    v = next(b.input for b in resp.content if b.type == "tool_use")
+    from .invoices import call_tool
+    v, _ = call_tool(anthropic.Anthropic(), JUDGE_TOOL, [{"role": "user", "content": prompt}],
+                     model=JUDGE_MODEL, max_tokens=400)
     return v["passed"], v.get("reason", "")
 
 

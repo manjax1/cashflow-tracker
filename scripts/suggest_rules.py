@@ -98,11 +98,9 @@ def _propose_rules_llm(merchants, categories, client):
         prompt = (f"Existing categories (use EXACT names):\n{cat_block}\n\n"
                   f"Uncategorized merchants (count, total, description):\n{listing}\n\n"
                   "Call propose_rules with one rule per merchant you can confidently classify.")
-        resp = client.messages.create(
-            model=MODEL, max_tokens=8000, system=SYSTEM,
-            tools=[PROPOSE_TOOL], tool_choice={"type": "tool", "name": "propose_rules"},
-            messages=[{"role": "user", "content": prompt}])
-        out.extend(next(b.input for b in resp.content if b.type == "tool_use")["rules"])
+        res, _ = invoices.call_tool(client, PROPOSE_TOOL, [{"role": "user", "content": prompt}],
+                                    model=MODEL, system=SYSTEM, max_tokens=8000)
+        out.extend(res["rules"])
     return out
 
 

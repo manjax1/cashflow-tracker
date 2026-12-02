@@ -80,6 +80,27 @@ def rent_for_month(prop, ym):
     return float(prop.get("monthly_rent") or 0)
 
 
+def _rent_month(tx, prop):
+    """Rent month a payment applies to. Normally its calendar month, but for a
+    tenant who pays NEXT month's rent at the end of the current month, set
+    "prepay_from_day": 25 in rent_roll.json — payments dated on/after that day
+    count toward the following month."""
+    ym = _ym(tx["Date"])
+    cut = prop.get("prepay_from_day")
+    if not cut:
+        return ym
+    try:
+        day = int(str(tx["Date"])[8:10])
+    except ValueError:
+        return ym
+    if day < int(cut):
+        return ym
+    y, m = int(ym[:4]), int(ym[5:7]) + 1
+    if m == 13:
+        y, m = y + 1, 1
+    return f"{y:04d}-{m:02d}"
+
+
 def _deductions(prop):
     """Owner expenses the property manager WITHHELD from a payout (leasing fee,
     repairs, ...), as {month: total}. The tenant paid in full, so these count
@@ -189,7 +210,7 @@ def compute_status(rows, as_of=None, roll=None, recent_n=6):
         txs = matched_by_label.get(prop["label"], [])
         by_month = defaultdict(float)
         for tx in txs:
-            by_month[_ym(tx["Date"])] += float(tx.get("Amount") or 0)
+            by_month[_rent_month(tx, prop)] += float(tx.get("Amount") or 0)
         ded = _deductions(prop)
         for m, amt in ded.items():                       # withheld by manager = collected
             by_month[m] += amt
@@ -231,7 +252,7 @@ def compute_status(rows, as_of=None, roll=None, recent_n=6):
 
         recent = sorted(txs, key=lambda t: t["Date"], reverse=True)[:recent_n]
         recent_out = [{"date": t["Date"], "amount": round(float(t.get("Amount") or 0), 2),
-                       "month": _ym(t["Date"]),
+                       "month": _rent_month(t, prop),
                        "description": str(t.get("Description", ""))[:80]} for t in recent]
 
         props_out.append({
@@ -296,7 +317,7 @@ def property_detail(rows, label, as_of=None, roll=None, months_back=12):
 
     by_month_txs = defaultdict(list)
     for t in txs:
-        by_month_txs[_ym(t["Date"])].append(t)
+        by_month_txs[_rent_month(t, prop)].append(t)
 
     fee_factor = 1.0 - float(prop.get("management_fee_pct") or 0) / 100.0
     start = prop.get("start_month") or as_of_month
@@ -335,7 +356,7 @@ def property_detail(rows, label, as_of=None, roll=None, months_back=12):
                            "shortfall": max(0.0, round(em - paid, 2)),
                            "fully_paid": paid + _TOL >= em and em > 0})
     payments = sorted(txs, key=lambda t: t["Date"], reverse=True)
-    payments = [t for t in payments if _ym(t["Date"]) >= months[0]] if months else payments
+    payments = [t for t in payments if _rent_month(t, prop) >= months[0]] if months else payments
     return {
         "label": label, "property": prop.get("property", label),
         "tenant": _tenant_str(prop.get("tenant", "")),

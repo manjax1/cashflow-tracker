@@ -121,11 +121,17 @@ def discover_adriana_files(service, wb) -> dict:
     Google Sheet (the parser only reads uploaded .xlsx/.csv)."""
     resp = service.files().list(
         q=f"'{ADRIANA_FOLDER_ID}' in parents and trashed = false",
-        fields="files(id, name, mimeType)",
+        fields="files(id, name, mimeType, modifiedTime)",
     ).execute()
 
+    # One statement per month: if a month has several files (re-download,
+    # "(1)" copy, csv + xlsx), only the most recently modified is used and the
+    # others are reported — so a month can never be imported twice from
+    # different files.
+    files = sorted(resp.get("files", []), key=lambda f: f.get("modifiedTime", ""), reverse=True)
+    chosen_for = {}
     to_process, unmatched, present_months = [], [], set()
-    for f in resp.get("files", []):
+    for f in files:
         name, mime = f["name"], f.get("mimeType", "")
         ym_pair = parse_month_year(name)
         if not ym_pair:
@@ -135,6 +141,12 @@ def discover_adriana_files(service, wb) -> dict:
         year, month_num = ym_pair
         ym = f"{year}-{month_num:02d}"
         present_months.add(ym)
+        if ym in chosen_for:
+            unmatched.append({"name": name,
+                              "reason": f"another file for {ym} is newer — using "
+                                        f"'{chosen_for[ym]}' (delete this one)"})
+            continue
+        chosen_for[ym] = name
         if mime == _NATIVE_SHEET:
             unmatched.append({"name": name,
                               "reason": "native Google Sheet — re-upload as .xlsx or .csv "
@@ -345,6 +357,7 @@ def parse_adriana_file(service, file_meta: dict) -> list[dict]:
     mime = file_meta["mime_type"]
     if "spreadsheetml" in mime:
         txns = _parse_xlsx(content, file_meta)
+        file_meta["_summary"] = statement_summary(content)
     elif "csv" in mime or mime == "text/plain":
         txns = _parse_csv(content, file_meta)
     else:
@@ -367,3 +380,41 @@ def _disambiguate(txns: list[dict]) -> list[dict]:
             t["name"] = f"{t['name']} #{n}"
             t["transaction_id"] = f"{t['transaction_id']}:{n}"
     return txns
+
+
+def _money(v) -> float | None:
+    if v is None or v == "":
+        return None
+    try:
+        return float(str(v).replace(",", "").replace("$", "").strip())
+    except ValueError:
+        return None
+
+
+def statement_summary(content: bytes) -> dict:
+    """Pull the owner-statement Summary figures used for reconciliation:
+      paid_ytd     — 'Total Paid to the Owner' (cumulative for the calendar year)
+      month_payout — this statement's owner distributions (payee = owner)
+    Missing figures come back as None."""
+    out = {"paid_ytd": None, "month_payout": 0.0}
+    wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    for ws in wb.worksheets:
+        header = None
+        for row in ws.iter_rows(min_row=1, max_row=200, values_only=True):
+            cells = [c for c in row]
+            first = str(cells[0]).strip().lower() if cells and cells[0] is not None else ""
+            if first == "total paid to the owner":
+                vals = [_money(c) for c in cells[1:] if _money(c) is not None]
+                if vals:
+                    out["paid_ytd"] = vals[0]
+            low = [str(c).strip().lower() if c is not None else "" for c in cells]
+            if header is None and "payee/payer" in low and "expense" in low:
+                header = {k: i for i, k in enumerate(low)}
+                continue
+            if header:
+                payee = low[header["payee/payer"]] if header["payee/payer"] < len(low) else ""
+                if "manjunath" in payee:
+                    amt = _money(cells[header["expense"]]) or 0.0
+                    out["month_payout"] += amt
+    out["month_payout"] = round(out["month_payout"], 2)
+    return out

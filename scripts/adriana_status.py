@@ -4,10 +4,12 @@ and how many per-unit rows each month actually has. Optionally re-queue a month
 that was marked processed but imported nothing (e.g. a parser layout miss).
 
     python scripts/adriana_status.py                     # report only
-    python scripts/adriana_status.py --reprocess 2026-10 # clear that month's flag
+    python scripts/adriana_status.py --reprocess 2026-10 # re-queue a 0-row month
+    python scripts/adriana_status.py --replace 2026-11   # re-import a corrected statement
 
-A month is only re-queued if it has ZERO 'adriana:<month>' rows, so this can
-never cause double-importing. The next sync (python src/main.py) re-imports it.
+--reprocess only re-queues a month with ZERO 'adriana:<month>' rows. --replace
+re-queues any month; either way the next sync (python src/main.py) REPLACES that
+month's per-unit rows with the statement's, so nothing is ever double-imported.
 """
 import argparse
 import os
@@ -25,7 +27,11 @@ from drive_sync import download_ledger, upload_ledger  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--reprocess", metavar="YYYY-MM", action="append", default=[])
+    ap.add_argument("--reprocess", metavar="YYYY-MM", action="append", default=[],
+                    help="re-queue a month that was marked processed but has 0 rows")
+    ap.add_argument("--replace", metavar="YYYY-MM", action="append", default=[],
+                    help="re-queue a month even if it has rows (e.g. Adriana sent a corrected "
+                         "statement). The next sync REPLACES that month's rows with the file's.")
     a = ap.parse_args()
 
     fid = os.environ["GOOGLE_DRIVE_FILE_ID"]
@@ -57,6 +63,14 @@ def main():
         print(f"{ym}   {'yes' if done else 'no ':9}  {rows[ym]:>4}{warn}")
 
     changed = False
+    for ym in a.replace:
+        if ym in flags and flags[ym][1].value:
+            flags[ym][1].value = False
+            changed = True
+            print(f"🔁 {ym} re-queued for REPLACEMENT — the next sync swaps its "
+                  f"{rows[ym]} rows for the statement's.")
+        else:
+            print(f"ℹ️  {ym} isn't marked processed — the next sync will pick it up as-is.")
     for ym in a.reprocess:
         if rows[ym]:
             print(f"✋ {ym} already has {rows[ym]} rows — not re-queuing (would double-import).")

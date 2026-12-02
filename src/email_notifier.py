@@ -68,7 +68,7 @@ def _adriana_section(report: dict, force: bool = False) -> str:
             blocks.append(
                 "<div style='margin-top:8px'><b>🏦 Deposit vs statement discrepancy:</b>"
                 f"<div style='margin-top:3px'>Bank deposits total <b>${recon['cum_deposits']:,.2f}</b> "
-                f"vs statement net total <b>${recon['cum_net']:,.2f}</b> — "
+                f"vs statement {recon.get('basis', 'net total')} <b>${recon['cum_net']:,.2f}</b> — "
                 f"<b style='color:#a2472e'>{'+' if d >= 0 else ''}${d:,.2f}</b> ({recon['kind']}). "
                 "Verify Adriana's deposit against the statement (a tenant portion, fee, or "
                 "maintenance may be handled outside the file).</div></div>")
@@ -90,9 +90,9 @@ def _adriana_section(report: dict, force: bool = False) -> str:
             f"${s['prior_total']:,.2f} — worth a look.</div>"
             for s in sanity if s.get("flag")]
     recon_ok = ""
-    if recon and not recon_flag and recon.get("kind") == "reconciled":
+    if recon and not recon_flag and str(recon.get("kind", "")).startswith("reconciled"):
         recon_ok = (f"<div style='margin-top:6px'>🏦 Reconciled: bank deposits "
-                    f"${recon['cum_deposits']:,.2f} ≈ statement net ${recon['cum_net']:,.2f}"
+                    f"${recon['cum_deposits']:,.2f} ≈ statement {recon.get('basis', 'net')} ${recon['cum_net']:,.2f}"
                     + (f" (diff ${recon['diff']:,.2f}, within ${recon['tol']:,.0f})"
                        if abs(recon.get('diff', 0)) > 0.01 else "") + ".</div>")
     return ("<div style='margin:16px 0;padding:12px 14px;background:#eef6ee;"

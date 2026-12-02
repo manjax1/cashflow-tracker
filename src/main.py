@@ -283,6 +283,11 @@ def run_sync(from_date: date = None, to_date: date = None, local_only: bool = Fa
                 month_label = datetime(fm["year"], fm["month"], 1).strftime("%B %Y")
                 try:
                     a_txns = parse_adriana_file(drive_svc, fm)
+                    # Idempotent per month: the statement is the source of truth for
+                    # its month, so replace that month's adriana rows rather than
+                    # appending (a re-run / re-queue / corrected file yields the same
+                    # ledger). Never wipe on a 0-row parse.
+                    replaced = _remove_adriana_month(ledger_path, ym_key) if a_txns else 0
                     a_result = write_spending_ledger(ledger_path, a_txns)
                     # Only mark the month done if rows were actually parsed — a 0-row
                     # parse (layout change) must be retried after the parser is fixed.
@@ -303,6 +308,7 @@ def run_sync(from_date: date = None, to_date: date = None, local_only: bool = Fa
                     prior_ym = _prev_ym(ym_key)
                     prior_net = _adriana_net(ledger_path, prior_ym)
                     entry = {"name": fm["name"], "ym": ym_key, "label": month_label,
+                             "replaced": replaced, "summary": fm.get("_summary") or {},
                              "added": a_result["added"], "skipped": a_result["skipped"],
                              "rows": len(a_txns), "gross": gross, "mgmt_fee": mgmt_fee,
                              "maintenance": maintenance, "other_deduction": other_ded,
@@ -318,9 +324,11 @@ def run_sync(from_date: date = None, to_date: date = None, local_only: bool = Fa
                              "prior_total": prior_net, "pct": round(pct, 1),
                              "flag": abs(pct) >= 25, "basis": "net deposit"}
                         adriana_report["sanity"].append(s)
-                    print(f"📋 Adriana {month_label}: {a_result['added']} added, "
+                    print(f"📋 Adriana {month_label}: {a_result['added']} added"
+                          f"{f' (replaced {replaced} existing)' if replaced else ''}, "
                           f"{a_result['skipped']} skipped — gross ${gross:,.2f}, "
-                          f"fees ${mgmt_fee:,.2f}, net ${net_deposit:,.2f}")
+                          f"mgmt fees ${mgmt_fee:,.2f}, repairs ${maintenance:,.2f}, "
+                          f"other ${other_ded:,.2f}, net ${net_deposit:,.2f}")
                 except Exception as e_fm:
                     adriana_report["errors"].append({"name": fm["name"], "error": str(e_fm)})
                     print(f"⚠️  Adriana '{fm['name']}': {e_fm} — skipping")
@@ -330,7 +338,7 @@ def run_sync(from_date: date = None, to_date: date = None, local_only: bool = Fa
             if adriana_report["imported"]:
                 last = adriana_report["imported"][-1]
                 adriana_report["reconciliation"] = _adriana_reconcile(
-                    ledger_path, last["ym"], last.get("net", 0.0))
+                    ledger_path, last["ym"], last.get("net", 0.0), last.get("summary"))
                 rec = adriana_report["reconciliation"]
                 print(f"🏦 Adriana reconcile: statements ${rec['cum_net']:,.2f} vs "
                       f"deposits ${rec['cum_deposits']:,.2f} (diff ${rec['diff']:,.2f}) — {rec['kind']}")
@@ -504,7 +512,76 @@ def _exclude_adriana_from_net(ledger_path: str) -> int:
         return 0
 
 
-def _adriana_reconcile(ledger_path: str, latest_ym: str, latest_net: float) -> dict:
+def _remove_adriana_month(ledger_path: str, ym: str) -> int:
+    """Delete every 'adriana:<ym>:' row (per-unit statement breakdown for that
+    month). Returns how many were removed. Bank rows are never touched."""
+    wb = load_workbook(ledger_path)
+    ws = wb["Transactions"]
+    h = [c.value for c in ws[1]]
+    si = h.index("SourceRef") + 1
+    prefix = f"adriana:{ym}:"
+    doomed = [r for r in range(2, ws.max_row + 1)
+              if str(ws.cell(row=r, column=si).value or "").startswith(prefix)]
+    for r in reversed(doomed):
+        ws.delete_rows(r, 1)
+    if doomed:
+        wb.save(ledger_path)
+    wb.close()
+    return len(doomed)
+
+
+def _is_adriana_payout(desc: str, cat: str) -> bool:
+    d = desc.upper()
+    return "rental" in cat.lower() and (("BOFA FIN CTR" in d and "DEPOSIT" in d)  # branch deposit
+                                        or "BILLPAY DES:ADRIANA" in d)          # ACH bill-pay
+
+
+def _adriana_reconcile(ledger_path: str, latest_ym: str, latest_net: float,
+                       summary: dict | None = None) -> dict:
+    """Reconcile Adriana's payouts against actual bank deposits.
+
+    Preferred basis: the statement's own 'Total Paid to the Owner' (year-to-
+    date) vs. this calendar year's Adriana deposits in the bank. That's exact
+    and immune to how per-unit rows were imported. The latest month's payout
+    may not have posted yet, so a shortfall up to that amount is tolerated.
+    Falls back to the older cumulative-rows comparison when the statement has
+    no summary (e.g. CSV)."""
+    TOL = 25.0
+    paid_ytd = (summary or {}).get("paid_ytd")
+    if paid_ytd:
+        month_payout = float((summary or {}).get("month_payout") or 0.0)
+        year = latest_ym[:4]
+        try:
+            wb = load_workbook(ledger_path, read_only=True)
+            ws = wb["Transactions"]
+            h = [str(c.value) for c in next(ws.iter_rows(min_row=1, max_row=1))]
+            di, ni, ci, ai = (h.index(x) for x in ["Date", "Description", "Category", "Amount"])
+            dep = 0.0
+            for r in ws.iter_rows(min_row=2, values_only=True):
+                if r[di] is None or not str(r[di]).startswith(year):
+                    continue
+                if _is_adriana_payout(str(r[ni] or ""), str(r[ci] or "")):
+                    dep += abs(float(r[ai] or 0))
+            wb.close()
+        except Exception as e:
+            return {"flag": False, "kind": f"reconcile skipped: {e}", "diff": 0.0,
+                    "cum_net": paid_ytd, "cum_deposits": 0.0, "tol": TOL, "latest_ym": latest_ym}
+        dep = round(dep, 2)
+        diff = round(dep - paid_ytd, 2)
+        if diff > TOL:
+            flag, kind = True, "bank deposits EXCEED statement 'Total Paid to the Owner'"
+        elif diff < -(month_payout + TOL):
+            flag, kind = True, "bank deposits fall SHORT of statement 'Total Paid to the Owner'"
+        elif diff < -TOL:
+            flag, kind = False, f"reconciled (latest payout ${month_payout:,.2f} not posted yet)"
+        else:
+            flag, kind = False, "reconciled"
+        return {"cum_net": paid_ytd, "cum_deposits": dep, "diff": diff, "flag": flag,
+                "kind": kind, "tol": TOL, "latest_ym": latest_ym, "basis": f"{year} YTD paid to owner"}
+    return _adriana_reconcile_rows(ledger_path, latest_ym, latest_net)
+
+
+def _adriana_reconcile_rows(ledger_path: str, latest_ym: str, latest_net: float) -> dict:
     """Reconcile Adriana statement totals against the actual bank deposits.
 
     Compares CUMULATIVE statement net (all 'adriana:' rows: income − fees −
@@ -532,9 +609,7 @@ def _adriana_reconcile(ledger_path: str, latest_ym: str, latest_net: float) -> d
                 continue
             if sref.lower().startswith("adriana:"):
                 cum_net += amt if str(r[ti]) == "Income" else -amt
-            elif "rental" in cat.lower() and (
-                    ("BOFA FIN CTR" in desc and "DEPOSIT" in desc)        # branch deposit
-                    or "BILLPAY DES:ADRIANA" in desc.upper()):           # ACH bill-pay (from Nov 2026)
+            elif _is_adriana_payout(desc, cat):
                 cum_dep += amt
         wb.close()
         cum_net, cum_dep = round(cum_net, 2), round(cum_dep, 2)

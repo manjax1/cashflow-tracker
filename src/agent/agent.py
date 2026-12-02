@@ -13,7 +13,7 @@ import anthropic
 from . import ledger
 from .tools import TOOLS, dispatch, audit
 
-MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-4-5")
+MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-5-5")
 MAX_TURNS = 10
 
 SYSTEM = """You are a financial analyst agent for a household cashflow ledger.

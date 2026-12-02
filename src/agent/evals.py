@@ -29,7 +29,7 @@ ROOT = ledger.REPO_ROOT
 CASES = os.path.join(ROOT, "evals", "cases.jsonl")
 RUNS_DIR = os.path.join(ROOT, "evals", "runs")
 CANDIDATES = os.path.join(ROOT, "evals", "candidates.jsonl")
-JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "claude-haiku-4-5-20251001")
+JUDGE_MODEL = os.environ.get("JUDGE_MODEL", "claude-haiku-5-5")
 
 
 # --------------------------- deterministic oracles ---------------------------

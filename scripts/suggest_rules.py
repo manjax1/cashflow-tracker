@@ -34,7 +34,7 @@ from agent import invoices
 
 RULES_PATH = os.path.join(ledger.REPO_ROOT, "spending_rules.json")
 UNCATEGORIZED = "Other - Uncategorized"
-MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-4-5")
+MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-5-5")
 CHUNK = 90
 
 PROPOSE_TOOL = {

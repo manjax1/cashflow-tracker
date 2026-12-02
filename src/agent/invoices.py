@@ -32,7 +32,7 @@ from .tools import audit  # noqa: E402
 
 INBOX = os.path.join(ledger.REPO_ROOT, "invoices_inbox")
 OUTDIR = os.path.join(ledger.REPO_ROOT, "invoices_data")
-MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-4-5")
+MODEL = os.environ.get("AGENT_MODEL", "claude-sonnet-5-5")
 
 EXTRACT_TOOL = {
     "name": "record_order",

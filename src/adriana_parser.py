@@ -173,10 +173,11 @@ def _parse_xlsx(content: bytes, file_meta: dict) -> list[dict]:
     transactions = []
 
     for ws in wb.worksheets:
-        # Locate the header row (search first 20 rows)
+        # Locate the header row (search first 80 rows — newer owner statements
+        # put a Summary block above the transaction table)
         header_idx = None
         col_map: dict[str, int] = {}
-        for r_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=20, values_only=True), start=1):
+        for r_idx, row in enumerate(ws.iter_rows(min_row=1, max_row=80, values_only=True), start=1):
             row_strs = [str(c).strip().lower() if c is not None else "" for c in row]
             if "date" in row_strs and "property" in row_strs and "income" in row_strs:
                 header_idx = r_idx
@@ -343,8 +344,26 @@ def parse_adriana_file(service, file_meta: dict) -> list[dict]:
 
     mime = file_meta["mime_type"]
     if "spreadsheetml" in mime:
-        return _parse_xlsx(content, file_meta)
+        txns = _parse_xlsx(content, file_meta)
     elif "csv" in mime or mime == "text/plain":
-        return _parse_csv(content, file_meta)
+        txns = _parse_csv(content, file_meta)
     else:
         raise ValueError(f"Unsupported MIME type for Adriana file: {mime!r}")
+    return _disambiguate(txns)
+
+
+def _disambiguate(txns: list[dict]) -> list[dict]:
+    """Two genuinely separate statement lines can share date + property + payer +
+    amount (e.g. two $757 county payments on the same day). The ledger's dedup
+    (transaction_id, and date|name|amount) would silently drop the second one,
+    so tag the 2nd, 3rd, ... occurrence with ' #2', ' #3'. Deterministic, so
+    re-parsing the same file yields the same keys."""
+    seen: dict[tuple, int] = {}
+    for t in txns:
+        k = (t["date"], t["account_label"], t["name"], t["amount"], t["type"])
+        n = seen.get(k, 0) + 1
+        seen[k] = n
+        if n > 1:
+            t["name"] = f"{t['name']} #{n}"
+            t["transaction_id"] = f"{t['transaction_id']}:{n}"
+    return txns

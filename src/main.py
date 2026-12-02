@@ -284,7 +284,10 @@ def run_sync(from_date: date = None, to_date: date = None, local_only: bool = Fa
                 try:
                     a_txns = parse_adriana_file(drive_svc, fm)
                     a_result = write_spending_ledger(ledger_path, a_txns)
-                    set_meta_flag(ledger_path, f"adriana_processed:{ym_key}")
+                    # Only mark the month done if rows were actually parsed — a 0-row
+                    # parse (layout change) must be retried after the parser is fixed.
+                    if a_txns:
+                        set_meta_flag(ledger_path, f"adriana_processed:{ym_key}")
                     # Split into gross rent, deductions, and the NET deposit Adriana
                     # actually sends (gross − management fee − maintenance).
                     def _sum(pred):

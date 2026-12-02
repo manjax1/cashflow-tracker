@@ -532,7 +532,9 @@ def _adriana_reconcile(ledger_path: str, latest_ym: str, latest_net: float) -> d
                 continue
             if sref.lower().startswith("adriana:"):
                 cum_net += amt if str(r[ti]) == "Income" else -amt
-            elif "BOFA FIN CTR" in desc and "DEPOSIT" in desc and "rental" in cat.lower():
+            elif "rental" in cat.lower() and (
+                    ("BOFA FIN CTR" in desc and "DEPOSIT" in desc)        # branch deposit
+                    or "BILLPAY DES:ADRIANA" in desc.upper()):           # ACH bill-pay (from Nov 2026)
                 cum_dep += amt
         wb.close()
         cum_net, cum_dep = round(cum_net, 2), round(cum_dep, 2)
